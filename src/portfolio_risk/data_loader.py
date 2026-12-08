@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
 from collections.abc import Iterable
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -80,45 +87,88 @@ def download_prices(
     start: object,
     end: object,
     cache_path: str | Path | None = None,
+    *,
+    total_timeout: float = 45.0,
+    request_timeout: float = 10.0,
 ) -> pd.DataFrame:
-    """Download auto-adjusted daily close prices from Yahoo Finance."""
+    """Download Yahoo prices in a killable subprocess with a persistent cache."""
     requested = normalize_tickers(tickers)
-    try:
-        import yfinance as yf
-    except ImportError as exc:
-        raise DataLoadError("尚未安裝 yfinance，請改用離線資料模式。") from exc
+    start_date = pd.Timestamp(start).date()
+    end_date = (pd.Timestamp(end) + timedelta(days=1)).date()
+    project_cache = Path(cache_path) if cache_path is not None else None
+    cache_file: Path | None = None
+    if project_cache is not None:
+        cache_key = hashlib.sha256(
+            json.dumps(
+                {"tickers": requested, "start": str(start_date), "end": str(end_date)},
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()[:20]
+        cache_file = project_cache / "prices" / f"{cache_key}.csv"
+        if cache_file.exists():
+            try:
+                cached = pd.read_csv(cache_file, index_col="Date", parse_dates=["Date"])
+                missing = [ticker for ticker in requested if ticker not in cached.columns]
+                if not missing:
+                    return clean_prices(cached.loc[:, requested])
+            except (OSError, ValueError, pd.errors.ParserError):
+                pass
 
-    if cache_path is not None:
-        project_cache = Path(cache_path)
-        project_cache.mkdir(parents=True, exist_ok=True)
-        yf.set_tz_cache_location(str(project_cache))
-
+    worker_path = Path(__file__).with_name("yahoo_worker.py")
+    runtime_cache = (
+        project_cache / "runtime" / f"process-{os.getpid()}"
+        if project_cache is not None
+        else Path(tempfile.gettempdir()) / "portfolio-risk-yfinance"
+    )
     try:
-        raw = yf.download(
-            requested,
-            start=pd.Timestamp(start).date(),
-            end=(pd.Timestamp(end) + pd.Timedelta(days=1)).date(),
-            auto_adjust=True,
-            progress=False,
-            group_by="column",
-            threads=True,
-        )
+        with tempfile.TemporaryDirectory(prefix="portfolio-yahoo-") as temporary_directory:
+            output_path = Path(temporary_directory) / "prices.csv"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(worker_path),
+                    "--tickers",
+                    json.dumps(requested),
+                    "--start",
+                    str(start_date),
+                    "--end",
+                    str(end_date),
+                    "--output",
+                    str(output_path),
+                    "--runtime-cache",
+                    str(runtime_cache),
+                    "--request-timeout",
+                    str(request_timeout),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=total_timeout,
+                check=False,
+            )
+            if completed.returncode != 0:
+                detail = completed.stderr.strip().splitlines()
+                message = detail[-1] if detail else "未知錯誤"
+                raise DataLoadError(f"Yahoo Finance 下載失敗：{message}")
+            if not output_path.exists():
+                raise DataLoadError("Yahoo Finance 下載程序沒有產生價格資料。")
+            prices = pd.read_csv(output_path, index_col="Date", parse_dates=["Date"])
+    except subprocess.TimeoutExpired as exc:
+        raise DataLoadError(
+            f"Yahoo Finance 超過 {total_timeout:.0f} 秒仍未完成，已停止下載；請稍後重試或使用離線示範。"
+        ) from exc
     except Exception as exc:
+        if isinstance(exc, DataLoadError):
+            raise
         raise DataLoadError(f"Yahoo Finance 下載失敗：{exc}") from exc
-
-    if isinstance(raw.columns, pd.MultiIndex):
-        if "Close" not in raw.columns.get_level_values(0):
-            raise DataLoadError("下載結果沒有調整後收盤價欄位。")
-        prices = raw["Close"]
-    elif "Close" in raw.columns:
-        prices = raw[["Close"]].rename(columns={"Close": requested[0]})
-    else:
-        raise DataLoadError("下載結果沒有收盤價欄位。")
 
     missing = [ticker for ticker in requested if ticker not in prices.columns]
     if missing:
         raise DataLoadError(f"無法取得：{', '.join(missing)}")
-    return clean_prices(prices.loc[:, requested])
+    cleaned = clean_prices(prices.loc[:, requested])
+    if cache_file is not None:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cleaned.to_csv(cache_file, index_label="Date")
+    return cleaned
 
 
 def calculate_returns(prices: pd.DataFrame) -> pd.DataFrame:

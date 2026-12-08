@@ -42,10 +42,10 @@
 ## Phase 4 已完成功能
 
 - 按時間先後切分訓練期與測試期的樣本外回測
-- Equal Weight、Minimum Variance、Maximum Sharpe、Risk Parity 四種策略比較
+- 使用者目前配置、Minimum Variance、Maximum Sharpe、Risk Parity 四種策略比較
 - 月、季、日或不再平衡的權重漂移模擬
 - 依單向換手率計算的交易成本
-- 測試期績效、累積價值、訓練期目標權重與最差 21 日區間
+- 測試期績效、累積價值、目前配置與訓練期模型權重、最差 21 日區間
 - 2020 疫情、2022 股債壓力與自訂期間的歷史壓力測試
 - 保留資產相關結構的 Monte Carlo 路徑模擬
 - 第 5、50、95 百分位期末價值與虧損機率

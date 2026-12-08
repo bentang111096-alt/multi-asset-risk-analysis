@@ -44,16 +44,34 @@ def test_daily_rebalancing_keeps_target_weights() -> None:
 
 def test_future_data_does_not_change_training_weights() -> None:
     original = synthetic_returns()
-    first = out_of_sample_backtest(original, training_ratio=0.60, max_weight=0.8)
+    current_weights = pd.Series({"A": 0.60, "B": 0.25, "C": 0.15})
+    first = out_of_sample_backtest(original, current_weights, training_ratio=0.60, max_weight=0.8)
     changed = original.copy()
     changed.loc[first.test_start:, "A"] = 0.25
-    second = out_of_sample_backtest(changed, training_ratio=0.60, max_weight=0.8)
+    second = out_of_sample_backtest(changed, current_weights, training_ratio=0.60, max_weight=0.8)
     pd.testing.assert_frame_equal(first.weights, second.weights)
 
 
 def test_backtest_outputs_valid_strategy_series() -> None:
-    result = out_of_sample_backtest(synthetic_returns(), training_ratio=0.60, max_weight=0.8)
-    assert list(result.strategy_returns.columns) == ["Equal Weight", "Minimum Variance", "Maximum Sharpe", "Risk Parity"]
+    current_weights = pd.Series({"A": 0.60, "B": 0.25, "C": 0.15})
+    result = out_of_sample_backtest(
+        synthetic_returns(), current_weights, training_ratio=0.60, max_weight=0.8
+    )
+    assert list(result.strategy_returns.columns) == ["目前配置", "Minimum Variance", "Maximum Sharpe", "Risk Parity"]
+    pd.testing.assert_series_equal(
+        result.weights["目前配置"], current_weights, check_names=False
+    )
     assert np.allclose(result.weights.sum(axis=0), 1.0)
     assert not result.strategy_returns.isna().any().any()
+
+
+def test_current_allocation_is_not_clipped_by_optimizer_weight_limit() -> None:
+    current_weights = pd.Series({"A": 0.90, "B": 0.05, "C": 0.05})
+
+    result = out_of_sample_backtest(
+        synthetic_returns(), current_weights, training_ratio=0.60, max_weight=0.8
+    )
+
+    assert result.weights.loc["A", "目前配置"] == pytest.approx(0.90)
+    assert result.weights.drop(columns="目前配置").max().max() <= 0.8 + 1e-7
 

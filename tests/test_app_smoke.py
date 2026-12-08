@@ -11,6 +11,7 @@ from portfolio_risk.ui_helpers import (
     equal_weight_percentages,
     portfolio_diagnostic_message,
     select_metric_leaders,
+    weight_adjustment_table,
 )
 
 
@@ -26,9 +27,31 @@ def test_default_offline_workflow_loads_dashboard_without_exception() -> None:
     assert not app.exception
     assert app.success
     assert "754 個交易日" in app.success[0].value
-    assert any(tab.label == "樣本外回測與壓力" for tab in app.tabs)
+    assert any(tab.label == "投資組合最佳化" for tab in app.tabs)
     assert any(tab.label == "Monte Carlo" for tab in app.tabs)
     assert any(tab.label == "策略實驗室" for tab in app.tabs)
+
+    weight_inputs = {widget.label: widget for widget in app.number_input if widget.label in {"SPY", "QQQ"}}
+    weight_inputs["SPY"].set_value(17.67)
+    weight_inputs["QQQ"].set_value(15.67)
+    app.run(timeout=20)
+
+    assert not app.exception
+    assert next(widget for widget in app.number_input if widget.label == "SPY").value == 17.67
+    assert next(widget for widget in app.number_input if widget.label == "QQQ").value == 15.67
+    assert "100.00%" in [metric.value for metric in app.metric]
+    assert any("目前配置直接採用" in caption.value for caption in app.caption)
+
+    backtest_button = next(button for button in app.button if button.label == "執行樣本外回測")
+    backtest_button.click().run(timeout=30)
+
+    assert not app.exception
+    assert "測試使用的目標權重" in [subheader.value for subheader in app.subheader]
+    assert any("目前配置" in dataframe.value.columns for dataframe in app.dataframe)
+    metric_labels = [metric.label for metric in app.metric]
+    assert "Max Sharpe · 累積報酬" in metric_labels
+    assert "Max Sharpe · 夏普值" in metric_labels
+    assert any("綠色列標示 Maximum Sharpe 策略" in caption.value for caption in app.caption)
 
 
 def test_equal_weight_display_defaults_sum_to_exactly_one_hundred_percent() -> None:
@@ -84,3 +107,16 @@ def test_portfolio_diagnostic_message_reports_concentration_without_advice() -> 
     assert "風險來源高度集中" in message
     assert "買" not in message
     assert "賣" not in message
+
+
+def test_weight_adjustment_table_gives_percentage_point_actions() -> None:
+    import pandas as pd
+
+    current = pd.Series({"SPY": 0.60, "TLT": 0.40})
+    target = pd.Series({"SPY": 0.45, "TLT": 0.55})
+
+    result = weight_adjustment_table(current, target)
+
+    assert result.loc["SPY", "調整幅度"] == pytest.approx(-0.15)
+    assert result.loc["SPY", "操作提示"] == "減少 15.00 個百分點"
+    assert result.loc["TLT", "操作提示"] == "增加 15.00 個百分點"

@@ -52,6 +52,7 @@ from portfolio_risk.ui_helpers import (
     polish_figure,
     portfolio_diagnostic_message,
     select_metric_leaders,
+    weight_adjustment_table,
 )
 
 
@@ -63,14 +64,13 @@ st.set_page_config(
 )
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
-def _cached_prices(
+def _load_prices(
     mode: str,
     tickers: tuple[str, ...],
     start: date,
     end: date,
 ) -> tuple[pd.DataFrame, str]:
-    """Load validated prices without repeating downloads on every rerun."""
+    """Load validated prices only after an explicit user request."""
     if mode == "離線示範":
         loaded = load_offline_prices(SAMPLE_DATA_PATH, list(tickers), start, end)
         return loaded, "合成離線示範資料（固定種子，不代表真實市場）"
@@ -102,6 +102,7 @@ def _cached_optimization(
 @st.cache_data(show_spinner=False)
 def _cached_backtest(
     asset_returns: pd.DataFrame,
+    current_weights: pd.Series,
     training_ratio: float,
     risk_free_rate: float,
     max_weight: float,
@@ -111,6 +112,7 @@ def _cached_backtest(
     """Cache a complete out-of-sample backtest for its exact assumptions."""
     return out_of_sample_backtest(
         asset_returns,
+        current_weights,
         training_ratio=training_ratio,
         risk_free_rate=risk_free_rate,
         max_weight=max_weight,
@@ -169,6 +171,7 @@ st.markdown(
     .insight {background:#0c1828; border:1px solid #22334a; border-radius:14px; padding:14px 16px;}
     .insight-label {color:#8fa2ba; font-size:.78rem; margin-bottom:4px;}
     .insight-value {color:#f5f8fc; font-size:1.05rem; font-weight:650;}
+    .strategy-focus {display:inline-flex; align-items:center; gap:.45rem; color:#86efac; background:rgba(34,197,94,.12); border:1px solid rgba(34,197,94,.45); border-radius:999px; padding:.35rem .75rem; margin:.15rem 0 .65rem; font-size:.82rem; font-weight:750; letter-spacing:.02em;}
     [data-baseweb="tab-list"] {gap:.25rem; overflow-x:auto; scrollbar-width:thin;}
     [data-baseweb="tab"] {white-space:nowrap; padding-left:.8rem; padding-right:.8rem;}
     @media (max-width: 900px) {
@@ -196,7 +199,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-with st.sidebar, st.form("analysis_form", border=False):
+with st.sidebar:
     st.header("建立分析")
     data_mode = st.segmented_control(
         "資料來源",
@@ -301,15 +304,35 @@ with st.sidebar, st.form("analysis_form", border=False):
         st.error("請將權重總和調整為 100% 才能開始分析。")
         st.stop()
 
-    run_analysis = st.form_submit_button("套用設定並載入", type="primary", width="stretch")
+    st.caption("首次載入後，修改權重會立即更新工作台中的分析結果。")
+    run_analysis = st.button("套用設定並載入", type="primary", width="stretch")
 
 if "analysis_ready" not in st.session_state:
     st.session_state.analysis_ready = False
+request_signature = (
+    data_mode,
+    tuple(selected_tickers),
+    start_date.isoformat(),
+    end_date.isoformat(),
+)
 if run_analysis:
-    st.session_state.analysis_ready = True
-    st.session_state.optimization_ready = False
-    st.session_state.backtest_ready = False
-    st.session_state.simulation_ready = False
+    try:
+        with st.spinner("正在載入並檢查資料…"):
+            loaded_prices, loaded_source_note = _load_prices(
+                data_mode, tuple(selected_tickers), start_date, end_date
+            )
+    except (DataLoadError, ValueError) as exc:
+        st.error(f"無法完成資料載入：{exc}")
+        st.caption("你可以切換到離線示範模式，或縮短／調整日期區間後再試一次。")
+        st.stop()
+    else:
+        st.session_state.loaded_prices = loaded_prices
+        st.session_state.loaded_source_note = loaded_source_note
+        st.session_state.loaded_request_signature = request_signature
+        st.session_state.analysis_ready = True
+        st.session_state.optimization_ready = False
+        st.session_state.backtest_ready = False
+        st.session_state.simulation_ready = False
 
 if not st.session_state.analysis_ready:
     st.info("左側已填入可直接使用的範例。按下「套用設定並載入」查看工作台。")
@@ -327,18 +350,19 @@ if not st.session_state.analysis_ready:
             )
     st.stop()
 
+if st.session_state.get("loaded_request_signature") != request_signature:
+    st.warning("資料來源、資產或日期已變更。請按下「套用設定並載入」後再分析；系統不會在背景自動下載。")
+    st.stop()
+
 try:
-    with st.spinner("正在載入並檢查資料…"):
-        prices, source_note = _cached_prices(
-            data_mode, tuple(selected_tickers), start_date, end_date
-        )
-        returns = calculate_returns(prices)
-        weights = pd.Series(entered_weights).loc[prices.columns]
-        portfolio_daily_returns = portfolio_returns(returns, weights.values)
-        wealth = growth_index(portfolio_daily_returns)
+    prices = st.session_state.loaded_prices.copy()
+    source_note = st.session_state.loaded_source_note
+    returns = calculate_returns(prices)
+    weights = pd.Series(entered_weights).loc[prices.columns]
+    portfolio_daily_returns = portfolio_returns(returns, weights.values)
+    wealth = growth_index(portfolio_daily_returns)
 except (DataLoadError, ValueError) as exc:
-    st.error(f"無法完成資料載入：{exc}")
-    st.caption("你可以切換到離線示範模式，或縮短／調整日期區間後再試一次。")
+    st.error(f"無法完成分析：{exc}")
     st.stop()
 
 st.success(f"已載入 {len(prices):,} 個交易日、{len(prices.columns)} 項資產。")
@@ -389,7 +413,7 @@ with analytics_group:
     )
 with strategy_group:
     optimization_tab, backtest_tab, simulation_tab = st.tabs(
-        ["樣本內最佳化", "樣本外回測與壓力", "Monte Carlo"]
+        ["樣本內最佳化", "投資組合最佳化", "Monte Carlo"]
     )
 with reference_group:
     data_tab, methodology_tab = st.tabs(["資料品質", "方法說明"])
@@ -691,9 +715,10 @@ with optimization_tab:
             st.dataframe(weight_comparison.style.format("{:.2%}"), width="stretch")
 
 with backtest_tab:
-    st.subheader("樣本外策略回測")
+    st.subheader("投資組合最佳化")
     st.caption(
-        "系統依時間先後切分資料：只用訓練期估計四種策略權重，再將固定目標權重帶入未參與求解的測試期。"
+        "系統依時間先後切分資料：目前配置直接採用你輸入的權重；其餘三種策略只用訓練期估計，"
+        "再將各自的固定目標權重帶入未參與求解的測試期。"
         f"測試期採「{rebalance_label}」並以單向換手率計入 {transaction_cost_bps:.0f} bps 交易成本。"
     )
     if "backtest_ready" not in st.session_state:
@@ -708,6 +733,7 @@ with backtest_tab:
             with st.spinner("正在訓練配置並執行樣本外測試…"):
                 backtest = _cached_backtest(
                     returns,
+                    weights,
                     training_ratio,
                     risk_free_rate,
                     max_weight,
@@ -726,7 +752,7 @@ with backtest_tab:
                 "測試期（完全樣本外）",
                 f"{backtest.test_start:%Y-%m-%d} — {backtest.test_end:%Y-%m-%d}",
             )
-            st.success("無前視偏誤：測試期報酬未參與任何策略權重的估計。")
+            st.success("無前視偏誤：測試期報酬未用於目前配置，也未參與三種最佳化策略的權重估計。")
 
             backtest_rows = []
             for strategy in backtest.strategy_returns.columns:
@@ -744,19 +770,6 @@ with backtest_tab:
                     }
                 )
             backtest_summary = pd.DataFrame(backtest_rows).set_index("策略")
-            st.dataframe(
-                backtest_summary.style.format(
-                    {
-                        "累積報酬": "{:.2%}",
-                        "年化報酬": "{:.2%}",
-                        "年化波動率": "{:.2%}",
-                        "Sharpe Ratio": "{:.2f}",
-                        "最大回撤": "{:.2%}",
-                    }
-                ),
-                width="stretch",
-            )
-
             return_leaders = select_metric_leaders(
                 backtest_summary, "累積報酬", higher_is_better=True
             )
@@ -766,11 +779,111 @@ with backtest_tab:
             sharpe_leaders = select_metric_leaders(
                 backtest_summary, "Sharpe Ratio", higher_is_better=True
             )
+            best_sharpe_value = backtest_summary["Sharpe Ratio"].max()
+            reference_strategy = sharpe_leaders[0] if sharpe_leaders else None
+
+            st.markdown("### 樣本外調整參考")
+            with st.container(border=True):
+                if reference_strategy is None:
+                    st.warning("測試期沒有足夠的有限數值，暫時無法產生權重調整參考。")
+                else:
+                    if best_sharpe_value > 0:
+                        st.success(
+                            f"若以測試期 Sharpe Ratio 為判準，**{join_leaders(sharpe_leaders)}** 的風險調整後績效相對領先。"
+                        )
+                    else:
+                        st.warning(
+                            f"測試期相對領先的是 **{join_leaders(sharpe_leaders)}**，但最佳 Sharpe Ratio 仍為 "
+                            f"{best_sharpe_value:.2f}；不宜直接套用這組配置。"
+                        )
+
+                    if len(sharpe_leaders) > 1:
+                        st.caption(f"領先策略並列；下表先以 {reference_strategy} 作為配置比較基準。")
+
+                    if reference_strategy == "目前配置":
+                        st.info(
+                            "目前配置在這段樣本外期間的 Sharpe Ratio 已相對領先，"
+                            "此項比較沒有顯示改採其他模型權重的必要。"
+                        )
+                    else:
+                        adjustment = weight_adjustment_table(
+                            weights,
+                            backtest.weights[reference_strategy],
+                        )
+                        st.markdown(f"**目前輸入權重 → {reference_strategy} 參考權重**")
+                        st.dataframe(
+                            adjustment.style.format(
+                                {
+                                    "目前權重": "{:.2%}",
+                                    "樣本外參考權重": "{:.2%}",
+                                    "調整幅度": "{:+.2%}",
+                                }
+                            ),
+                            width="stretch",
+                        )
+                        st.caption(
+                            "操作提示顯示相對於目前輸入權重需要增減的百分點。這是特定資料期間、再平衡與交易成本假設下的研究參考，不是投資建議。"
+                        )
+
+            with st.container(border=True):
+                st.markdown("### 完整測試期績效")
+                st.markdown(
+                    '<div class="strategy-focus">◆ MAXIMUM SHARPE 策略焦點</div>',
+                    unsafe_allow_html=True,
+                )
+                maximum_sharpe_result = backtest_summary.loc["Maximum Sharpe"]
+                maximum_sharpe_metrics = st.columns(4)
+                maximum_sharpe_metrics[0].metric(
+                    "Max Sharpe · 累積報酬", f"{maximum_sharpe_result['累積報酬']:.2%}"
+                )
+                maximum_sharpe_metrics[1].metric(
+                    "Max Sharpe · 年化報酬", f"{maximum_sharpe_result['年化報酬']:.2%}"
+                )
+                maximum_sharpe_metrics[2].metric(
+                    "Max Sharpe · 夏普值", f"{maximum_sharpe_result['Sharpe Ratio']:.2f}"
+                )
+                maximum_sharpe_metrics[3].metric(
+                    "Max Sharpe · 最大回撤", f"{maximum_sharpe_result['最大回撤']:.2%}"
+                )
+                st.caption(
+                    "綠色列標示 Maximum Sharpe 策略；它是在訓練期最大化 Sharpe 的配置，"
+                    "不代表測試期的 Sharpe Ratio 必然最高，仍應依下表實際結果比較。"
+                )
+                maximum_sharpe_row_style = (
+                    "background-color: rgba(34, 197, 94, 0.18); color: #f0fdf4; "
+                    "font-weight: 750; border-top: 1px solid #22c55e; "
+                    "border-bottom: 1px solid #22c55e;"
+                )
+                styled_backtest_summary = (
+                    backtest_summary.style.format(
+                        {
+                            "累積報酬": "{:.2%}",
+                            "年化報酬": "{:.2%}",
+                            "年化波動率": "{:.2%}",
+                            "Sharpe Ratio": "{:.2f}",
+                            "最大回撤": "{:.2%}",
+                        }
+                    )
+                    .apply(
+                        lambda row: [maximum_sharpe_row_style] * len(row)
+                        if row.name == "Maximum Sharpe"
+                        else [""] * len(row),
+                        axis=1,
+                    )
+                    .apply_index(
+                        lambda index: [
+                            maximum_sharpe_row_style if value == "Maximum Sharpe" else ""
+                            for value in index
+                        ],
+                        axis=0,
+                    )
+                )
+                st.dataframe(styled_backtest_summary, width="stretch")
+
             backtest_comparison = st.columns(3)
             backtest_comparison[0].metric("測試期最高累積報酬", join_leaders(return_leaders))
             backtest_comparison[1].metric("測試期最小最大回撤", join_leaders(drawdown_leaders))
             backtest_comparison[2].metric("測試期最高 Sharpe", join_leaders(sharpe_leaders))
-            best_sharpe_value = backtest_summary["Sharpe Ratio"].max()
             if best_sharpe_value <= 0:
                 st.warning(
                     "所有策略的測試期 Sharpe Ratio 都不為正；畫面標示的是相對最佳，不能解讀為絕對表現良好。"
@@ -790,7 +903,8 @@ with backtest_tab:
             )
             st.plotly_chart(polish_figure(backtest_figure), width="stretch")
 
-            st.subheader("訓練期決定的目標權重")
+            st.subheader("測試使用的目標權重")
+            st.caption("目前配置來自你的輸入；其餘三欄才是由訓練期資料估計的模型權重。")
             st.dataframe(backtest.weights.style.format("{:.2%}"), width="stretch")
 
             st.subheader("歷史壓力檢查")

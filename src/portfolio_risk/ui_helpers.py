@@ -131,3 +131,37 @@ def select_metric_leaders(
 def join_leaders(leaders: list[str]) -> str:
     """Format one or more tied strategy names for display."""
     return "、".join(leaders) if leaders else "無法判定"
+
+
+def weight_adjustment_table(
+    current_weights: pd.Series,
+    target_weights: pd.Series,
+    *,
+    unchanged_tolerance: float = 0.0005,
+) -> pd.DataFrame:
+    """Compare current and reference weights with explicit percentage-point actions."""
+    current = pd.to_numeric(current_weights, errors="coerce").astype(float)
+    target = pd.to_numeric(target_weights, errors="coerce").reindex(current.index).astype(float)
+    if current.empty or target.isna().any():
+        raise ValueError("目前權重與參考權重必須包含相同資產。")
+    if not np.isfinite(current).all() or not np.isfinite(target).all():
+        raise ValueError("權重比較不可包含非有限值。")
+
+    differences = target - current
+
+    def describe_change(difference: float) -> str:
+        percentage_points = abs(difference) * 100
+        if abs(difference) <= unchanged_tolerance:
+            return "維持不變"
+        direction = "增加" if difference > 0 else "減少"
+        return f"{direction} {percentage_points:.2f} 個百分點"
+
+    return pd.DataFrame(
+        {
+            "目前權重": current,
+            "樣本外參考權重": target,
+            "調整幅度": differences,
+            "操作提示": differences.map(describe_change),
+        },
+        index=current.index,
+    )

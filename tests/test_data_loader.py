@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import subprocess
+
 import pandas as pd
 import pytest
 
-from portfolio_risk.data_loader import DataLoadError, calculate_returns, clean_prices, normalize_tickers
+from portfolio_risk.data_loader import (
+    DataLoadError,
+    calculate_returns,
+    clean_prices,
+    download_prices,
+    normalize_tickers,
+)
 
 
 def test_normalize_tickers_preserves_order_and_removes_duplicates() -> None:
@@ -42,4 +50,46 @@ def test_calculate_returns_uses_simple_returns() -> None:
     assert returns.iloc[0]["SPY"] == pytest.approx(0.10)
     assert returns.iloc[1]["SPY"] == pytest.approx(-0.10)
     assert returns.iloc[1]["TLT"] == pytest.approx(0.05)
+
+
+def test_download_prices_stops_after_total_timeout(monkeypatch, tmp_path) -> None:
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+
+    with pytest.raises(DataLoadError, match="超過 12 秒"):
+        download_prices(
+            ["SPY", "TLT"],
+            "2024-01-01",
+            "2024-02-01",
+            cache_path=tmp_path,
+            total_timeout=12,
+        )
+
+
+def test_download_prices_reuses_persistent_price_cache(monkeypatch, tmp_path) -> None:
+    calls = 0
+
+    def successful_download(command, **kwargs):
+        nonlocal calls
+        calls += 1
+        output_path = command[command.index("--output") + 1]
+        pd.DataFrame(
+            {"SPY": [100.0, 101.0], "TLT": [90.0, 91.0]},
+            index=pd.date_range("2024-01-02", periods=2, name="Date"),
+        ).to_csv(output_path)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", successful_download)
+
+    first = download_prices(
+        ["SPY", "TLT"], "2024-01-01", "2024-02-01", cache_path=tmp_path
+    )
+    second = download_prices(
+        ["SPY", "TLT"], "2024-01-01", "2024-02-01", cache_path=tmp_path
+    )
+
+    pd.testing.assert_frame_equal(first, second, check_freq=False)
+    assert calls == 1
 

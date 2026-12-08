@@ -9,8 +9,6 @@ import numpy as np
 import pandas as pd
 
 from .optimization import (
-    PortfolioSolution,
-    equal_weight_solution,
     estimate_annual_parameters,
     maximum_sharpe,
     minimum_variance,
@@ -23,7 +21,7 @@ RebalanceFrequency = Literal["none", "monthly", "quarterly", "daily"]
 
 @dataclass(frozen=True)
 class BacktestResult:
-    """Training-derived allocations and test-period strategy returns."""
+    """Current and training-derived allocations with test-period returns."""
 
     train_start: pd.Timestamp
     train_end: pd.Timestamp
@@ -118,32 +116,35 @@ def backtest_target_weights(
 
 def out_of_sample_backtest(
     asset_returns: pd.DataFrame,
+    current_weights: pd.Series,
     training_ratio: float = 0.60,
     risk_free_rate: float = 0.0,
     max_weight: float = 1.0,
     rebalance_frequency: RebalanceFrequency = "monthly",
     transaction_cost_bps: float = 0.0,
 ) -> BacktestResult:
-    """Fit four allocation strategies on training data and evaluate on test data."""
+    """Compare the current allocation with three train-fitted strategies out of sample."""
     train, test = split_train_test(asset_returns, training_ratio)
     expected_returns, covariance = estimate_annual_parameters(train)
-    solutions: list[PortfolioSolution] = [
-        equal_weight_solution(expected_returns, covariance, risk_free_rate),
+    current_allocation = current_weights.copy().rename("目前配置")
+    optimized_solutions = [
         minimum_variance(expected_returns, covariance, risk_free_rate, max_weight),
         maximum_sharpe(expected_returns, covariance, risk_free_rate, max_weight),
         risk_parity(expected_returns, covariance, risk_free_rate, max_weight),
     ]
-    weights = pd.concat([solution.weights for solution in solutions], axis=1)
-    weights.columns = [solution.name for solution in solutions]
+    strategy_weights = [current_allocation] + [solution.weights for solution in optimized_solutions]
+    strategy_names = ["目前配置"] + [solution.name for solution in optimized_solutions]
+    weights = pd.concat(strategy_weights, axis=1)
+    weights.columns = strategy_names
     strategy_returns = pd.concat(
         [
             backtest_target_weights(
                 test,
-                solution.weights,
+                target_weights,
                 rebalance_frequency=rebalance_frequency,
                 transaction_cost_bps=transaction_cost_bps,
-            ).rename(solution.name)
-            for solution in solutions
+            ).rename(strategy_name)
+            for strategy_name, target_weights in zip(strategy_names, strategy_weights, strict=True)
         ],
         axis=1,
     )
