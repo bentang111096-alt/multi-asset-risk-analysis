@@ -30,10 +30,15 @@ from portfolio_risk.portfolio import growth_index, portfolio_returns
 from portfolio_risk.performance import drawdown_series, performance_summary
 from portfolio_risk.correlation import annualized_covariance, correlation_matrix, rolling_correlation
 from portfolio_risk.risk import historical_cvar, historical_var, risk_contributions, rolling_volatility
+from portfolio_risk import optimization as _optimization
+
+# Streamlit reruns app.py in a long-lived process during local and cloud hot
+# deploys. Reload modules that may have gained new public helpers.
+importlib.reload(_optimization)
 from portfolio_risk.optimization import (
     OptimizationError,
+    current_allocation_solution,
     efficient_frontier,
-    equal_weight_solution,
     estimate_annual_parameters,
     maximum_sharpe,
     minimum_variance,
@@ -88,13 +93,14 @@ def _load_prices(
 @st.cache_data(show_spinner=False)
 def _cached_optimization(
     asset_returns: pd.DataFrame,
+    current_weights: pd.Series,
     risk_free_rate: float,
     max_weight: float,
 ):
     """Cache the expensive constrained optimization bundle."""
     expected_returns, covariance = estimate_annual_parameters(asset_returns)
     solutions = [
-        equal_weight_solution(expected_returns, covariance, risk_free_rate),
+        current_allocation_solution(current_weights, expected_returns, covariance, risk_free_rate),
         minimum_variance(expected_returns, covariance, risk_free_rate, max_weight),
         maximum_sharpe(expected_returns, covariance, risk_free_rate, max_weight),
         risk_parity(expected_returns, covariance, risk_free_rate, max_weight),
@@ -146,7 +152,6 @@ def _cached_simulation(
     else:
         expected_returns, covariance = estimate_annual_parameters(asset_returns)
         solutions = {
-            "Equal Weight": equal_weight_solution(expected_returns, covariance, risk_free_rate),
             "Minimum Variance": minimum_variance(expected_returns, covariance, risk_free_rate, max_weight),
             "Maximum Sharpe": maximum_sharpe(expected_returns, covariance, risk_free_rate, max_weight),
             "Risk Parity": risk_parity(expected_returns, covariance, risk_free_rate, max_weight),
@@ -593,12 +598,12 @@ with optimization_tab:
         st.session_state.optimization_ready = True
 
     if not st.session_state.optimization_ready:
-        st.info("按下按鈕後，系統會求解四種配置策略、1,500 組隨機可行組合及 28 個效率前緣目標點。")
+        st.info("按下按鈕後，系統會比較目前配置與三種最佳化策略、1,500 組隨機可行組合及 28 個效率前緣目標點。")
     else:
         try:
             with st.spinner("正在求解限制條件與效率前緣…"):
                 solutions, frontier, random_set = _cached_optimization(
-                    returns, risk_free_rate, max_weight
+                    returns, weights, risk_free_rate, max_weight
                 )
         except (OptimizationError, ValueError) as exc:
             st.error(f"最佳化無法完成：{exc}")
@@ -639,7 +644,7 @@ with optimization_tab:
             with st.expander("四種策略如何解讀", expanded=False):
                 strategy_guide = pd.DataFrame(
                     [
-                        ("Equal Weight", "不估計最佳權重的基準線", "假設少、容易解釋，但不控制各資產風險差異"),
+                        ("目前配置", "直接採用左側輸入的使用者權重", "用來比較最佳化前後差異，不受模型權重上限約束"),
                         ("Minimum Variance", "最小化樣本共變異數下的波動率", "偏重低波動與避險資產，仍受共變異數估計影響"),
                         ("Maximum Sharpe", "最大化樣本內超額報酬／波動率", "對平均報酬估計非常敏感，最容易出現權重集中"),
                         ("Risk Parity", "讓各資產的波動率貢獻更接近", "重視風險配置，不直接追求最高預期報酬"),
@@ -1018,7 +1023,7 @@ with simulation_tab:
     simulation_primary_controls = st.columns(3)
     simulation_strategy = simulation_primary_controls[0].selectbox(
         "配置策略",
-        ["目前配置", "Equal Weight", "Minimum Variance", "Maximum Sharpe", "Risk Parity"],
+        ["目前配置", "Minimum Variance", "Maximum Sharpe", "Risk Parity"],
     )
     simulation_years = simulation_primary_controls[1].selectbox("模擬年限", [1, 3, 5], index=0)
     simulation_count = simulation_primary_controls[2].selectbox("模擬路徑", [500, 1000], index=1)

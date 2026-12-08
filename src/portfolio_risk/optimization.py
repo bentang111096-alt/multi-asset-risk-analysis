@@ -138,6 +138,30 @@ def equal_weight_solution(
     return _build_solution("Equal Weight", weights, expected_returns, covariance, risk_free_rate)
 
 
+def current_allocation_solution(
+    current_weights: pd.Series,
+    expected_returns: pd.Series,
+    covariance: pd.DataFrame,
+    risk_free_rate: float = 0.0,
+) -> PortfolioSolution:
+    """Evaluate the user's current allocation with the same sample estimates."""
+    _validate_inputs(expected_returns, covariance, max_weight=1.0)
+    weights = pd.to_numeric(current_weights, errors="coerce").reindex(expected_returns.index)
+    if weights.isna().any() or not np.isfinite(weights.to_numpy(dtype=float)).all():
+        raise ValueError("目前配置必須包含所有資產的有限權重。")
+    if (weights < 0).any():
+        raise ValueError("目前配置不可包含負權重。")
+    if not np.isclose(float(weights.sum()), 1.0, atol=1e-8):
+        raise ValueError("目前配置權重總和必須為 100%。")
+    return _build_solution(
+        "目前配置",
+        weights.to_numpy(dtype=float),
+        expected_returns,
+        covariance,
+        risk_free_rate,
+    )
+
+
 def _solve(
     name: str,
     objective: Callable[[np.ndarray], float],

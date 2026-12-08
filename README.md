@@ -29,7 +29,7 @@
 
 ## Phase 3 已完成功能
 
-- Equal Weight 基準策略
+- 使用者目前配置基準
 - Long-only Minimum Variance
 - 多初始點 Maximum Sharpe
 - 波動率貢獻 Risk Parity

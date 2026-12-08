@@ -30,6 +30,7 @@ def test_default_offline_workflow_loads_dashboard_without_exception() -> None:
     assert any(tab.label == "投資組合最佳化" for tab in app.tabs)
     assert any(tab.label == "Monte Carlo" for tab in app.tabs)
     assert any(tab.label == "策略實驗室" for tab in app.tabs)
+    assert "Equal Weight" not in app_path.read_text(encoding="utf-8")
 
     weight_inputs = {widget.label: widget for widget in app.number_input if widget.label in {"SPY", "QQQ"}}
     weight_inputs["SPY"].set_value(17.67)

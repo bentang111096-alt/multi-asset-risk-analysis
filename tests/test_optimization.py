@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from portfolio_risk.optimization import (
+    current_allocation_solution,
     efficient_frontier,
     equal_weight_solution,
     maximum_sharpe,
@@ -12,6 +13,16 @@ from portfolio_risk.optimization import (
     random_portfolios,
     risk_parity,
 )
+
+
+def test_current_allocation_solution_preserves_user_weights(parameters) -> None:
+    expected, covariance = parameters
+    current = pd.Series([0.5, 0.3, 0.2], index=expected.index)
+
+    solution = current_allocation_solution(current, expected, covariance, risk_free_rate=0.02)
+
+    assert solution.name == "目前配置"
+    pd.testing.assert_series_equal(solution.weights, current.rename("目前配置"))
 
 
 @pytest.fixture
