@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 from datetime import date
 from pathlib import Path
@@ -42,6 +43,12 @@ from portfolio_risk.optimization import (
 from portfolio_risk.backtesting import out_of_sample_backtest
 from portfolio_risk.stress import PREDEFINED_SCENARIOS, stress_window, worst_rolling_window
 from portfolio_risk.simulation import simulate_portfolio_paths, simulation_summary
+from portfolio_risk import ui_helpers as _ui_helpers
+
+# Streamlit Cloud can rerun app.py in a long-lived process immediately after a
+# deployment. Reload this presentation-only module so a hot deploy cannot keep
+# stale helper definitions from the previous commit.
+importlib.reload(_ui_helpers)
 from portfolio_risk.ui_helpers import (
     allocation_chart,
     average_pairwise_correlation,
